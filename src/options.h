@@ -25,6 +25,7 @@ typedef enum {
     ACTION_LOAD_PARAMS,
     ACTION_FIND,
     ACTION_MAX_CLIQUE,
+    ACTION_HUNT_CLIQUE,
     ACTION_BUILD,
     ACTION_MERGE,
     ACTION_PRUNE,
@@ -43,7 +44,7 @@ typedef struct {
         size_t number; /* ACTION_MIN_SIZE and ACTION_THREADS */
         uint32_t passes;
         double ratio;
-        double seconds;
+        double seconds; /* ACTION_TIME_LIMIT and ACTION_HUNT_CLIQUE */
         const char *text; /* ACTION_PREFIX, and the path for those with one */
         Format format;
         Order order;

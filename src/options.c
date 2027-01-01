@@ -36,6 +36,9 @@ const char USAGE[] =
     "Actions:\n"
     "  -f, -find              Find cliques\n"
     "  -maxclique             Find just one of the largest cliques, and print it\n"
+    "  -huntclique SECONDS    Keep looking for as large a clique as possible for this\n"
+    "                         long, and print the largest found; each run is different.\n"
+    "                         With -v first, this shows each one as it is found\n"
     "  -b, -build             Expand groups with nodes that meet the parameters\n"
     "  -merge                 Merge overlapping groups\n"
     "  -prune                 Remove members that do not meet the parameters\n"
@@ -100,6 +103,7 @@ static const Option OPTIONS[] = {
     {"-f", false, VALUE_NONE, {.kind = ACTION_FIND}},
     {"-find", false, VALUE_NONE, {.kind = ACTION_FIND}},
     {"-maxclique", false, VALUE_NONE, {.kind = ACTION_MAX_CLIQUE}},
+    {"-huntclique", false, VALUE_SECONDS, {.kind = ACTION_HUNT_CLIQUE}},
     {"-b", false, VALUE_NONE, {.kind = ACTION_BUILD}},
     {"-p", false, VALUE_PATH, {.kind = ACTION_LOAD_PARAMS}},
     {"-merge", false, VALUE_NONE, {.kind = ACTION_MERGE}},
@@ -191,7 +195,7 @@ static bool check_value(const char *name, const Action *action, Str *error) {
         *error = str_format("option %s must be above 0 and at most 1", name);
         return false;
     }
-    if (action->kind == ACTION_TIME_LIMIT &&
+    if ((action->kind == ACTION_TIME_LIMIT || action->kind == ACTION_HUNT_CLIQUE) &&
         !(action->value.seconds > 0.0 && action->value.seconds <= MAX_SECONDS)) {
         *error = str_format("option %s must be above 0 and at most %d", name, MAX_SECONDS);
         return false;

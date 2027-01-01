@@ -2,16 +2,14 @@
 
 #include <stdlib.h>
 
-#include "../find.h"
 #include "../log.h"
 #include "../memory.h"
 #include "../progress.h"
 #include "deadline.h"
+#include "parts.h"
 #include "prove.h"
 #include "sample.h"
 
-/* Sampling needs memory for the square of this. At this limit, it is 32 MB. */
-enum { MAX_SAMPLED = 16 * 1024 };
 /* Each has a different seed, and they are shared between the threads. */
 enum { SAMPLES = 8 };
 /* How many nodes each sample looks at, for each pair of nodes that could be in
@@ -20,172 +18,39 @@ enum { SAMPLE_WORK = 128 };
 
 #define NO_PART SIZE_MAX
 
-/* A graph split into a part for each node: the later nodes that it links to, in
- * an order that keeps the parts small. Every clique is in the part for its
- * first node.
- *
- * Here, cliques are kept as the numbers of the parts for their nodes. */
 typedef struct {
-    const Graph *graph;
-    /* The node for each part. */
-    NodeList order;
-    /* The later nodes that each links to, as the numbers of their parts, highest
-     * first. Using these avoids going through every link of a hub repeatedly. */
-    NodeList *later;
-    size_t highest_most;
-} Parts;
-
-/* The size of the largest clique that could be in a part. */
-static size_t most_in_part(const Parts *parts, size_t part) {
-    return 1 + parts->later[part].len;
-}
-
-static Parts split_graph(const Graph *graph) {
-    Parts parts = {
-        .graph = graph,
-        .order = fewest_links_first(graph),
-        .later = xcalloc(graph->len, sizeof(NodeList)),
-    };
-    size_t *position = xcalloc(graph->len, sizeof *position);
-    for (size_t i = 0; i < graph->len; i++) {
-        position[parts.order.items[i]] = i;
-    }
-    for (size_t i = graph->len; i-- > 0;) {
-        const NodeList *links = graph_links(graph, parts.order.items[i]);
-        for (size_t j = 0; j < links->len; j++) {
-            if (position[links->items[j]] < i) {
-                node_list_push(&parts.later[position[links->items[j]]], i);
-            }
-        }
-    }
-    free(position);
-    for (size_t i = 0; i < graph->len; i++) {
-        size_t most = most_in_part(&parts, i);
-        parts.highest_most = most > parts.highest_most ? most : parts.highest_most;
-    }
-    return parts;
-}
-
-static void free_parts(Parts *parts) {
-    for (size_t i = 0; i < parts->order.len; i++) {
-        node_list_free(&parts->later[i]);
-    }
-    free(parts->later);
-    node_list_free(&parts->order);
-}
-
-static int compare_ids(const void *a, const void *b) {
-    NodeId left = *(const NodeId *)a;
-    NodeId right = *(const NodeId *)b;
-    return (left > right) - (left < right);
-}
-
-/* Sort the parts by how large a clique they could have, largest first. Those
- * that are equal keep their order. */
-static size_t *largest_parts_first(const Parts *parts) {
-    size_t count = parts->order.len;
-    size_t *starts = xcalloc(parts->highest_most + 2, sizeof *starts);
-    for (size_t i = 0; i < count; i++) {
-        starts[parts->highest_most - most_in_part(parts, i) + 1]++;
-    }
-    for (size_t i = 1; i <= parts->highest_most; i++) {
-        starts[i] += starts[i - 1];
-    }
-    size_t *sorted = xcalloc(count, sizeof *sorted);
-    for (size_t i = 0; i < count; i++) {
-        sorted[starts[parts->highest_most - most_in_part(parts, i)]++] = i;
-    }
-    free(starts);
-    return sorted;
-}
-
-static bool links_to_all(const Parts *parts, size_t part, const NodeList *others) {
-    NodeId id = parts->order.items[part];
-    for (size_t i = 0; i < others->len; i++) {
-        if (!graph_are_linked(parts->graph, id, parts->order.items[others->items[i]])) {
-            return false;
-        }
-    }
-    return true;
-}
-
-static void replace_if_larger(NodeList *best, NodeList *found) {
-    if (found->len > best->len) {
-        NodeList old = *best;
-        *best = *found;
-        *found = old;
-    }
-    node_list_free(found);
-}
-
-/* Grow a clique from each node by adding the last one that links to it all. This
- * is fast, and is often enough for sparse graphs. */
-static NodeList grow_simply(const Parts *parts, Deadline *deadline) {
-    NodeList best = {0};
-    size_t *sorted = largest_parts_first(parts);
-    for (size_t i = 0; i < parts->order.len; i++) {
-        size_t part = sorted[i];
-        /* There must be something to return, even if time is already up. */
-        bool must_stop = best.len != 0 && deadline_has_passed(deadline);
-        if (most_in_part(parts, part) <= best.len || must_stop) {
-            break;
-        }
-        const NodeList *later = &parts->later[part];
-        NodeList clique = {0};
-        for (size_t j = 0; j < later->len; j++) {
-            if (links_to_all(parts, later->items[j], &clique)) {
-                node_list_push(&clique, later->items[j]);
-            }
-        }
-        /* Everything in the part links to this. */
-        node_list_push(&clique, part);
-        replace_if_larger(&best, &clique);
-    }
-    free(sorted);
-    return best;
-}
-
-typedef struct {
-    const Matrix *matrix;
+    const Unlinked *unlinked;
     size_t enough;
     Deadline *deadline;
     NodeList found[SAMPLES];
 } Sampling;
 
+static bool is_out_of_time(void *context) {
+    const Sampling *sampling = context;
+    return deadline_has_passed(sampling->deadline);
+}
+
 static void run_sample(void *context, size_t index) {
     Sampling *sampling = context;
     uint64_t work = (uint64_t)SAMPLE_WORK * sampling->enough * sampling->enough;
-    sampling->found[index] = sample_cliques(sampling->matrix, index + 1, work, sampling->enough,
-                                            sampling->deadline);
+    SampleCalls calls = {.should_stop = is_out_of_time, .context = sampling};
+    sampling->found[index] =
+        sample_cliques(sampling->unlinked, index + 1, work, sampling->enough, calls);
 }
 
 static NodeList sample_parts(Pool *pool, const Parts *parts, Deadline *deadline) {
     NodeList best = grow_simply(parts, deadline);
-    /* Anything before the first node that could be in a larger clique is not
-     * needed. */
-    size_t count = parts->order.len;
-    size_t first = 0;
-    while (first < count && most_in_part(parts, first) <= best.len) {
-        first++;
-    }
-    if (first == count) {
+    Matrix matrix;
+    if (!matrix_to_sample(parts, best.len, &matrix)) {
         return best;
     }
-    if (count - first > MAX_SAMPLED) {
-        first = count - MAX_SAMPLED;
-    }
-    NodeList to_sample = node_list_with_capacity(count - first);
-    for (size_t i = first; i < count; i++) {
-        node_list_push(&to_sample, i);
-    }
-    uint32_t *numbers = xcalloc(count, sizeof *numbers);
-    Matrix matrix = matrix_new(parts->later, to_sample, numbers);
-    free(numbers);
-    Sampling sampling = {&matrix, parts->highest_most, deadline, {{0}}};
+    Unlinked unlinked = unlinked_new(&matrix, MAX_LISTED);
+    Sampling sampling = {&unlinked, parts->highest_most, deadline, {{0}}};
     pool_run(pool, SAMPLES, run_sample, &sampling);
     for (size_t i = 0; i < SAMPLES; i++) {
         replace_if_larger(&best, &sampling.found[i]);
     }
+    unlinked_free(&unlinked);
     matrix_free(&matrix);
     return best;
 }
@@ -304,12 +169,7 @@ LargestClique find_largest_clique(Pool *pool, const Graph *graph, double time_li
         log_info("Found a clique of %zu nodes", best.len);
     }
     bool is_proven = !atomic_load(&deadline.was_used) || best.len >= parts.highest_most;
-    for (size_t i = 0; i < best.len; i++) {
-        best.items[i] = parts.order.items[best.items[i]];
-    }
+    LargestClique largest = largest_clique(&parts, best, is_proven);
     free_parts(&parts);
-    if (best.len != 0) {
-        qsort(best.items, best.len, sizeof(NodeId), compare_ids);
-    }
-    return (LargestClique){best, is_proven};
+    return largest;
 }

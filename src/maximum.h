@@ -2,6 +2,8 @@
 #ifndef MAXIMUM_H
 #define MAXIMUM_H
 
+#include <stdint.h>
+
 #include "graph.h"
 #include "pool.h"
 
@@ -22,5 +24,15 @@ typedef struct {
  * seconds can be given. Without one, the result is always the same, whatever
  * the number of threads. */
 LargestClique find_largest_clique(Pool *pool, const Graph *graph, double time_limit);
+
+/* Look for as large a clique as possible for a number of seconds, or until one
+ * is as large as the number of links allows.
+ *
+ * For large graphs that are hard to search in full, this can find a larger one
+ * than find_largest_clique would in the same time. It never tries to prove that
+ * there is none larger. Each `seed` gives a different search, so it is worth
+ * trying again with another. The result also depends on the number of threads
+ * and their speed. */
+LargestClique hunt_for_clique(Pool *pool, const Graph *graph, double seconds, uint64_t seed);
 
 #endif

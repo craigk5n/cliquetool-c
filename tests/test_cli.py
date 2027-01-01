@@ -6,6 +6,7 @@ Set CLIQUETOOL to the program to test. Run from the top directory.
 import collections
 import csv
 import os
+import random
 import subprocess
 import tempfile
 import unittest
@@ -150,6 +151,9 @@ class CliTest(unittest.TestCase):
             (["-timelimit", "nan"], "must be above 0"),
             (["-timelimit"], "requires a number of seconds"),
             (["-maxclique"], "before using -maxclique"),
+            (["-huntclique", "1"], "before using -huntclique"),
+            (["-huntclique", "0"], "must be above 0"),
+            (["-huntclique"], "requires a number of seconds"),
             (["-i", FOOTBALL, "-t", "1", "-timelimit", "x"], "invalid value for -timelimit: x"),
             (["-mergeparam", "70"], "at most 1"),
             (["-mergeparam", "NaN"], "at most 1"),
@@ -192,6 +196,23 @@ class CliTest(unittest.TestCase):
         result = self.run_ok("-dimacs", graph, "-timelimit", "0.01", "-maxclique")
         self.assertIn(b"there may be a larger one", result.stderr)
         self.assertNotEqual(result.stdout, b"")
+
+    def test_hunting_for_a_clique(self):
+        result = self.run_ok("-v", "-i", "testdata/us_subcommittees.csv", "-huntclique", "0.2",
+                             "-writecsv", self.output)
+        self.assertIn(b"The largest clique found has 50 nodes, but there may be", result.stderr)
+        self.assertNotIn(b"Warning", result.stderr)
+        self.assertEqual(self.groups(), [result.stdout.decode().splitlines()])
+
+    def test_hunting_shows_each_larger_clique(self):
+        # Adding nodes one by one does not find the largest here.
+        rng = random.Random(1)
+        links = [f"e {a} {b}\n" for a in range(200) for b in range(a) if rng.random() < 0.9]
+        graph = self.write("dense.clq", "".join(links))
+        result = self.run_ok("-v", "-dimacs", graph, "-huntclique", "0.5")
+        names = [line.split(b"\t")[1:] for line in result.stderr.splitlines()
+                 if line.startswith(b"Its nodes are:\t")]
+        self.assertEqual(sorted(names[-1]), sorted(result.stdout.split()))
 
     def test_unsaved_groups_cause_a_warning(self):
         result = self.run_ok("-i", FOOTBALL, "-minsize", 8, "-find")

@@ -169,9 +169,13 @@ threads:
 | p_hat1500-1 | 12 | 0.61 s | 0.68 s | 1.3 s |
 | brock400_4 | 33 | 21 s | 29 s | 32 s |
 
-These are medians of three runs, or one for brock400_4, and include loading the
-data. Another program was running at a low priority, so small differences mean
-little.
+These are medians of three runs, or one for brock400_4, from before the first step
+was made faster for dense graphs. They include loading the data. Another program
+was running at a low priority, so small differences mean little.
+
+`-huntclique SECONDS` spends that long looking for as large a clique as possible,
+without trying to prove anything. This can find larger ones in graphs that are too
+hard to search in full. Each run is different, in every version.
 
 ### What is the same as in Rust
 

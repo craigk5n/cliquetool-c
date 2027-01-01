@@ -8,7 +8,39 @@
 enum { MAX_IDLE_STEPS = 10000 };
 /* How many steps a removed node must stay out for, at least. */
 enum { MIN_TABU_STEPS = 7 };
-enum { STEPS_PER_TIME_CHECK = 1024 };
+enum { STEPS_PER_CHECK = 1024 };
+
+Unlinked unlinked_new(const Matrix *matrix, size_t max_listed) {
+    Unlinked unlinked = {.matrix = matrix};
+    size_t size = matrix->parts.len;
+    if (size > max_listed) {
+        return unlinked;
+    }
+    size_t links = 0;
+    for (size_t i = 0; i < size * matrix->words; i++) {
+        links += (size_t)__builtin_popcountll(matrix->rows[i]);
+    }
+    unlinked.starts = xcalloc(size + 1, sizeof(size_t));
+    /* This has room for each node too, which keeps it from being empty. */
+    unlinked.items = xcalloc(size * size - links + 1, sizeof(uint32_t));
+    size_t len = 0;
+    for (size_t node = 0; node < size; node++) {
+        const uint64_t *row = matrix_row(matrix, node);
+        for (size_t other = 0; other < size; other++) {
+            bool is_linked = row[other / WORD_BITS] >> other % WORD_BITS & 1;
+            if (!is_linked && other != node) {
+                unlinked.items[len++] = (uint32_t)other;
+            }
+        }
+        unlinked.starts[node + 1] = len;
+    }
+    return unlinked;
+}
+
+void unlinked_free(Unlinked *unlinked) {
+    free(unlinked->starts);
+    free(unlinked->items);
+}
 
 /* A set that can quickly add, remove, and choose at random. */
 typedef struct {
@@ -20,7 +52,7 @@ typedef struct {
 
 /* A clique being changed, and how every other node relates to it. */
 typedef struct {
-    const Matrix *matrix;
+    const Unlinked *unlinked;
     Choices clique;
     /* Nodes that link to all of the clique. */
     Choices addable;
@@ -72,10 +104,10 @@ static void choices_remove(Choices *choices, size_t item) {
     choices->positions[moved] = position;
 }
 
-static Walk walk_new(const Matrix *matrix, uint64_t seed) {
-    size_t size = matrix->parts.len;
+static Walk walk_new(const Unlinked *unlinked, uint64_t seed) {
+    size_t size = unlinked->matrix->parts.len;
     Walk walk = {
-        .matrix = matrix,
+        .unlinked = unlinked,
         .clique = choices_new(size),
         .addable = choices_new(size),
         .swappable = choices_new(size),
@@ -132,18 +164,28 @@ static void no_longer_missing(Walk *walk, size_t other, size_t node) {
 /* Call `update` for each node that `node` does not link to. */
 static inline void for_each_unlinked(Walk *walk, size_t node,
                                      void (*update)(Walk *, size_t, size_t)) {
-    const uint64_t *row = matrix_row(walk->matrix, node);
-    size_t size = walk->matrix->parts.len;
-    for (size_t i = 0; i < walk->matrix->words; i++) {
+    const Unlinked *unlinked = walk->unlinked;
+    const Matrix *matrix = unlinked->matrix;
+    walk->work += matrix->words;
+    if (unlinked->starts != NULL) {
+        size_t start = unlinked->starts[node];
+        size_t end = unlinked->starts[node + 1];
+        for (size_t i = start; i < end; i++) {
+            update(walk, unlinked->items[i], node);
+        }
+        walk->work += end - start;
+        return;
+    }
+    const uint64_t *row = matrix_row(matrix, node);
+    for (size_t i = 0; i < matrix->words; i++) {
         for (uint64_t bits = ~row[i]; bits != 0; bits &= bits - 1) {
             size_t other = i * WORD_BITS + first_in_word(bits);
-            if (other != node && other < size) {
+            if (other != node && other < matrix->parts.len) {
                 update(walk, other, node);
                 walk->work++;
             }
         }
     }
-    walk->work += walk->matrix->words;
 }
 
 static void add_node(Walk *walk, size_t node) {
@@ -200,20 +242,21 @@ static void restart(Walk *walk) {
     while (walk->clique.len != 0) {
         remove_node(walk, walk->clique.items[walk->clique.len - 1]);
     }
-    add_node(walk, random_below(walk, walk->matrix->parts.len));
+    add_node(walk, random_below(walk, walk->unlinked->matrix->parts.len));
 }
 
 static void copy_clique(const Walk *walk, NodeList *best) {
+    const NodeList *parts = &walk->unlinked->matrix->parts;
     best->len = 0;
     for (size_t i = 0; i < walk->clique.len; i++) {
-        node_list_push(best, walk->matrix->parts.items[walk->clique.items[i]]);
+        node_list_push(best, parts->items[walk->clique.items[i]]);
     }
 }
 
 /* Change the clique until there is no improvement for a while. Returns false if
  * the whole search is over. */
 static bool improve(Walk *walk, NodeList *best, uint64_t max_work, size_t enough,
-                    Deadline *deadline) {
+                    const SampleCalls *calls) {
     size_t largest = 0;
     size_t idle = 0;
     while (idle < MAX_IDLE_STEPS && walk->work < max_work) {
@@ -222,6 +265,9 @@ static bool improve(Walk *walk, NodeList *best, uint64_t max_work, size_t enough
             idle = 0;
             if (largest > best->len) {
                 copy_clique(walk, best);
+                if (calls->on_larger != NULL) {
+                    calls->on_larger(calls->context, best);
+                }
                 if (largest >= enough) {
                     return false;
                 }
@@ -229,23 +275,23 @@ static bool improve(Walk *walk, NodeList *best, uint64_t max_work, size_t enough
         }
         idle++;
         change_clique(walk);
-        if (walk->step % STEPS_PER_TIME_CHECK == 0 && deadline_has_passed(deadline)) {
+        if (walk->step % STEPS_PER_CHECK == 0 && calls->should_stop(calls->context)) {
             return false;
         }
     }
     return walk->work < max_work;
 }
 
-NodeList sample_cliques(const Matrix *matrix, uint64_t seed, uint64_t max_work, size_t enough,
-                        Deadline *deadline) {
+NodeList sample_cliques(const Unlinked *unlinked, uint64_t seed, uint64_t max_work, size_t enough,
+                        SampleCalls calls) {
     NodeList best = {0};
-    if (matrix->parts.len == 0 || max_work == 0 || enough == 0) {
+    if (unlinked->matrix->parts.len == 0 || max_work == 0 || enough == 0) {
         return best;
     }
-    Walk walk = walk_new(matrix, seed);
+    Walk walk = walk_new(unlinked, seed);
     do {
         restart(&walk);
-    } while (improve(&walk, &best, max_work, enough, deadline));
+    } while (improve(&walk, &best, max_work, enough, &calls));
     walk_free(&walk);
     return best;
 }

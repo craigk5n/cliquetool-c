@@ -6,6 +6,8 @@
 
 #include "find.h"
 #include "maximum.h"
+#include "maximum/parts.h"
+#include "maximum/sample.h"
 
 static int failures = 0;
 
@@ -153,7 +155,121 @@ static void test_a_hub_is_handled(void) {
     graph_free(&graph);
 }
 
+static LargestClique hunt_with(size_t threads, const Graph *graph, double seconds, uint64_t seed) {
+    Pool *pool = pool_start(threads);
+    LargestClique largest = hunt_for_clique(pool, graph, seconds, seed);
+    pool_stop(pool);
+    return largest;
+}
+
+static void test_a_hunt_finds_the_largest_in_small_graphs(void) {
+    const uint32_t percents[] = {30, 60, 85};
+    uint32_t state = 11;
+    for (size_t p = 0; p < COUNT(percents); p++) {
+        Graph graph = random_graph(70, percents[p], &state);
+        LargestClique expected = find_with(2, &graph, NO_TIME_LIMIT);
+        for (size_t threads = 1; threads <= 3; threads += 2) {
+            /* Checks for races make this far slower. */
+            LargestClique hunted = hunt_with(threads, &graph, 0.5, 0);
+            CHECK(hunted.members.len == expected.members.len);
+            CHECK(is_clique(&graph, &hunted.members));
+            node_list_free(&hunted.members);
+        }
+        node_list_free(&expected.members);
+        graph_free(&graph);
+    }
+}
+
+static void test_a_hunt_stops_once_nothing_larger_is_possible(void) {
+    time_t start = time(NULL);
+    uint32_t state = 12;
+    const size_t sizes[] = {0, 1, 90};
+    for (size_t s = 0; s < COUNT(sizes); s++) {
+        Graph graph = random_graph(sizes[s], 100, &state);
+        LargestClique hunted = hunt_with(3, &graph, 600, 1);
+        CHECK(hunted.is_proven && hunted.members.len == sizes[s]);
+        node_list_free(&hunted.members);
+        graph_free(&graph);
+    }
+    CHECK(time(NULL) - start < 300);
+}
+
+/* The clique is among the nodes with the fewest links, so it is not in the part of
+ * the graph that could be sampled at once. */
+static void test_a_hunt_finds_a_clique_anywhere_in_a_large_graph(void) {
+    enum { CLIQUE = 12, CORE = MAX_SAMPLED + 100 };
+    Graph graph = {0};
+    for (NodeId id = 0; id < CLIQUE + CORE; id++) {
+        Str name = str_format("%zu", id);
+        graph_add_node(&graph, str_slice(&name));
+        str_free(&name);
+    }
+    /* Only odd and even nodes are linked, so there are no triangles. */
+    for (size_t i = 0; i < CORE; i++) {
+        for (size_t offset = 1; offset < 16; offset += 2) {
+            graph_add_link(&graph, CLIQUE + i, CLIQUE + (i + offset) % CORE);
+        }
+    }
+    for (NodeId id = 0; id < CLIQUE; id++) {
+        for (NodeId other = 0; other < id; other++) {
+            graph_add_link(&graph, id, other);
+        }
+        /* These mislead the simple way to grow a clique. */
+        graph_add_link(&graph, id, CLIQUE + id * 50);
+    }
+    /* Checks for races make this far slower. */
+    LargestClique hunted = hunt_with(2, &graph, 4, 1);
+    CHECK(hunted.members.len == CLIQUE && hunted.members.items[CLIQUE - 1] == CLIQUE - 1);
+    CHECK(is_clique(&graph, &hunted.members));
+    node_list_free(&hunted.members);
+    graph_free(&graph);
+}
+
+static bool never_stop(void *context) {
+    (void)context;
+    return false;
+}
+
+/* The limit is only for speed and memory, so it must not change the result. */
+static void test_samples_are_the_same_with_or_without_lists(void) {
+    uint32_t state = 15;
+    Graph graph = random_graph(150, 80, &state);
+    Parts parts = split_graph(&graph);
+    Matrix matrix;
+    CHECK(matrix_to_sample(&parts, 0, &matrix));
+    size_t size = matrix.parts.len;
+    Unlinked with = unlinked_new(&matrix, size);
+    Unlinked without = unlinked_new(&matrix, size - 1);
+    CHECK(with.starts != NULL && without.starts == NULL);
+    SampleCalls calls = {.should_stop = never_stop};
+    NodeList first = sample_cliques(&with, 9, 2000000, 150, calls);
+    NodeList second = sample_cliques(&without, 9, 2000000, 150, calls);
+    CHECK(first.len > 2 && same_ids(&first, &second));
+    node_list_free(&first);
+    node_list_free(&second);
+    unlinked_free(&with);
+    unlinked_free(&without);
+    matrix_free(&matrix);
+    free_parts(&parts);
+    graph_free(&graph);
+}
+
+static void test_a_short_hunt_still_gives_a_clique(void) {
+    uint32_t state = 13;
+    Graph graph = random_graph(300, 90, &state);
+    LargestClique hunted = hunt_with(2, &graph, 0.001, 3);
+    CHECK(!hunted.is_proven);
+    CHECK(hunted.members.len > 2 && is_clique(&graph, &hunted.members));
+    node_list_free(&hunted.members);
+    graph_free(&graph);
+}
+
 int main(void) {
+    test_samples_are_the_same_with_or_without_lists();
+    test_a_hunt_finds_the_largest_in_small_graphs();
+    test_a_hunt_stops_once_nothing_larger_is_possible();
+    test_a_short_hunt_still_gives_a_clique();
+    test_a_hunt_finds_a_clique_anywhere_in_a_large_graph();
     test_a_time_limit_is_kept_for_a_large_dense_graph();
     test_a_hub_is_handled();
     test_it_is_as_large_as_when_finding_every_clique();

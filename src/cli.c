@@ -4,6 +4,7 @@
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 #include "file.h"
 #include "find.h"
@@ -116,6 +117,8 @@ typedef struct SearchRun {
     const Session *session;
     void (*search)(Pool *pool, struct SearchRun *run);
     size_t threads;
+    /* How many seconds to hunt for. */
+    double seconds;
     /* One of these has the result. */
     GroupList found;
     LargestClique largest;
@@ -132,6 +135,17 @@ static void search_for_cliques(Pool *pool, SearchRun *run) {
 
 static void search_for_largest(Pool *pool, SearchRun *run) {
     run->largest = find_largest_clique(pool, &run->session->graph, run->session->time_limit);
+}
+
+/* A number that is different each time the program runs. */
+static uint64_t new_seed(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_REALTIME, &now);
+    return (uint64_t)now.tv_sec * 1000000000 + (uint64_t)now.tv_nsec;
+}
+
+static void hunt_for_largest(Pool *pool, SearchRun *run) {
+    run->largest = hunt_for_clique(pool, &run->session->graph, run->seconds, new_seed());
 }
 
 static void *run_search(void *argument) {
@@ -189,36 +203,55 @@ static bool print(Slice text, Str *error) {
     return true;
 }
 
-/* Find the largest clique and print the names of its members. */
-static bool find_largest(Session *session, Str *error) {
-    SearchRun run = {.session = session, .search = search_for_largest};
-    if (!need_graph(session, "-maxclique", error) || !start_search(&run, error)) {
-        return false;
-    }
-    const NodeList *members = &run.largest.members;
-    if (run.largest.is_proven) {
-        log_info("The largest clique has %zu nodes.", members->len);
-    } else {
-        log_warn("Out of time. The largest clique found has %zu nodes, but there may be a "
-                 "larger one.",
-                 members->len);
-    }
+/* Print the names of the members of a clique, and make it the only group. */
+static bool use_largest(Session *session, NodeList members, Str *error) {
     Str names = {0};
-    for (size_t i = 0; i < members->len; i++) {
-        str_append(&names, graph_name(&session->graph, members->items[i]));
+    for (size_t i = 0; i < members.len; i++) {
+        str_append(&names, graph_name(&session->graph, members.items[i]));
         str_append(&names, slice_of("\n"));
     }
     if (session->groups.len != 0) {
         log_warn("Warning: discarding previously found %zu groups", session->groups.len);
     }
     group_list_free(&session->groups);
-    Group group = {.members = *members};
+    Group group = {.members = members};
     str_append(&group.name, slice_of("cliquetoolMax"));
     group_list_push(&session->groups, group);
     session->unsaved = false;
     bool ok = print(str_slice(&names), error);
     str_free(&names);
     return ok;
+}
+
+static bool find_largest(Session *session, Str *error) {
+    SearchRun run = {.session = session, .search = search_for_largest};
+    if (!need_graph(session, "-maxclique", error) || !start_search(&run, error)) {
+        return false;
+    }
+    size_t size = run.largest.members.len;
+    if (run.largest.is_proven) {
+        log_info("The largest clique has %zu nodes.", size);
+    } else {
+        log_warn("Out of time. The largest clique found has %zu nodes, but there may be a "
+                 "larger one.",
+                 size);
+    }
+    return use_largest(session, run.largest.members, error);
+}
+
+/* Spend some time looking for as large a clique as possible. */
+static bool hunt(Session *session, double seconds, Str *error) {
+    SearchRun run = {.session = session, .search = hunt_for_largest, .seconds = seconds};
+    if (!need_graph(session, "-huntclique", error) || !start_search(&run, error)) {
+        return false;
+    }
+    size_t size = run.largest.members.len;
+    if (run.largest.is_proven) {
+        log_info("The largest clique has %zu nodes.", size);
+    } else {
+        log_info("The largest clique found has %zu nodes, but there may be a larger one.", size);
+    }
+    return use_largest(session, run.largest.members, error);
 }
 
 static bool build(Session *session, Str *error) {
@@ -356,6 +389,8 @@ static bool apply(Session *session, const Action *action, Str *error) {
         return find(session, error);
     case ACTION_MAX_CLIQUE:
         return find_largest(session, error);
+    case ACTION_HUNT_CLIQUE:
+        return hunt(session, action->value.seconds, error);
     case ACTION_BUILD:
         return build(session, error);
     case ACTION_MERGE:
