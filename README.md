@@ -38,8 +38,13 @@ of the Rust version for more about the options and the algorithms.
 
 ## Performance
 
-Time to find the cliques of 5 or more in the co-author data, which has 25,228
-nodes and 139,818 links:
+The co-author data ([dblp_systems.csv](testdata/dblp_systems.csv)) links people who
+wrote a paper together at one of eight computer systems conferences. It has 25,228
+people, who are numbered rather than named, and 139,818 links. The README of the
+Rust version describes
+[how it was made](https://github.com/craigk5n/cliquetool-rust#computer-systems-co-authors).
+
+Time to find its cliques of 5 or more:
 
 | Version | 1 thread | 2 threads | 4 threads | Most memory |
 | --- | ---: | ---: | ---: | ---: |
