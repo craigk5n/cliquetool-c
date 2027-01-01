@@ -1,0 +1,6 @@
+/build
+/*.csv
+*.old
+*.orig
+.vscode
+__pycache__/
