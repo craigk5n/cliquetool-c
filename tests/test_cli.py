@@ -4,6 +4,7 @@ Set CLIQUETOOL to the program to test. Run from the top directory.
 """
 
 import collections
+import csv
 import os
 import subprocess
 import tempfile
@@ -40,8 +41,8 @@ class CliTest(unittest.TestCase):
     def groups(self):
         """The members of each group in the output, in order."""
         groups = collections.defaultdict(list)
-        for line in self.output.read_text().splitlines()[2:]:
-            name, member = line.split(",", 1)
+        for row in csv.reader(self.output.read_text().splitlines()[2:]):
+            name, member = row
             groups[name].append(member)
         return list(groups.values())
 
@@ -145,6 +146,11 @@ class CliTest(unittest.TestCase):
             (["-minsize", "-1"], "invalid value for -minsize: -1"),
             (["-t", "0"], "invalid value"),
             (["-t", "1025"], "at most 1024"),
+            (["-timelimit", "0"], "must be above 0"),
+            (["-timelimit", "nan"], "must be above 0"),
+            (["-timelimit"], "requires a number of seconds"),
+            (["-maxclique"], "before using -maxclique"),
+            (["-i", FOOTBALL, "-t", "1", "-timelimit", "x"], "invalid value for -timelimit: x"),
             (["-mergeparam", "70"], "at most 1"),
             (["-mergeparam", "NaN"], "at most 1"),
             (["-i", "a", "-dimacs", "b"], "only one input file"),
@@ -170,6 +176,22 @@ class CliTest(unittest.TestCase):
                 result = run(*args)
                 self.assertEqual(result.returncode, 1)
                 self.assertIn(message, result.stderr.decode())
+
+    def test_largest_clique(self):
+        result = self.run_ok("-i", "testdata/us_subcommittees.csv", "-maxclique",
+                             "-writecsv", self.output)
+        self.assertIn(b"The largest clique has 50 nodes.", result.stderr)
+        self.assertNotIn(b"Warning", result.stderr)
+        self.assertEqual(self.groups(), [result.stdout.decode().splitlines()])
+
+    def test_largest_clique_with_a_time_limit(self):
+        # Most pairs are linked, which makes this slow to search in full.
+        links = [f"e {a} {b}\n" for a in range(400) for b in range(a)
+                 if (a * a + b * 7 + a * b) % 11 != 0]
+        graph = self.write("dense.clq", "".join(links))
+        result = self.run_ok("-dimacs", graph, "-timelimit", "0.01", "-maxclique")
+        self.assertIn(b"there may be a larger one", result.stderr)
+        self.assertNotEqual(result.stdout, b"")
 
     def test_unsaved_groups_cause_a_warning(self):
         result = self.run_ok("-i", FOOTBALL, "-minsize", 8, "-find")

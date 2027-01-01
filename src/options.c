@@ -26,13 +26,16 @@ const char USAGE[] =
     "  -exact                 Make -find find every clique not inside a larger one,\n"
     "                         ignoring -passes; fast for sparse graphs, but may\n"
     "                         never finish for dense ones\n"
-    "  -t, -threads N         Threads for -find to use (default is all processors);\n"
+    "  -t, -threads N         Threads for finding cliques (default is all processors);\n"
     "                         does not affect what is found\n"
+    "  -timelimit SECONDS     Longest time for -maxclique to take; it then uses the\n"
+    "                         largest found so far (default is no limit)\n"
     "  -mergeparam RATIO      Overlap needed by -merge, up to 1.0 (default 0.6)\n"
     "  -prefix NAME           Group name prefix for -rename (default cliquetool)\n"
     "\n"
     "Actions:\n"
     "  -f, -find              Find cliques\n"
+    "  -maxclique             Find just one of the largest cliques, and print it\n"
     "  -b, -build             Expand groups with nodes that meet the parameters\n"
     "  -merge                 Merge overlapping groups\n"
     "  -prune                 Remove members that do not meet the parameters\n"
@@ -54,12 +57,16 @@ const char USAGE[] =
 /* Far more than is useful. Starting too many can fail or use too much memory. */
 enum { MAX_THREADS = 1024 };
 
+/* About 30 years. */
+enum { MAX_SECONDS = 1000000000 };
+
 typedef enum {
     VALUE_NONE,
     VALUE_SIZE,
     VALUE_PASSES,
     VALUE_THREADS,
     VALUE_RATIO,
+    VALUE_SECONDS,
     VALUE_TEXT,
     VALUE_PATH,
 } ValueKind;
@@ -85,12 +92,14 @@ static const Option OPTIONS[] = {
     {"-exact", false, VALUE_NONE, {.kind = ACTION_EXACT}},
     {"-t", false, VALUE_THREADS, {.kind = ACTION_THREADS}},
     {"-threads", false, VALUE_THREADS, {.kind = ACTION_THREADS}},
+    {"-timelimit", false, VALUE_SECONDS, {.kind = ACTION_TIME_LIMIT}},
     {"-prefix", false, VALUE_TEXT, {.kind = ACTION_PREFIX}},
     {"-i", false, VALUE_PATH, {.kind = ACTION_LOAD_CSV}},
     {"-infile", false, VALUE_PATH, {.kind = ACTION_LOAD_CSV}},
     {"-loadgroupcsv", false, VALUE_PATH, {.kind = ACTION_LOAD_GROUPS}},
     {"-f", false, VALUE_NONE, {.kind = ACTION_FIND}},
     {"-find", false, VALUE_NONE, {.kind = ACTION_FIND}},
+    {"-maxclique", false, VALUE_NONE, {.kind = ACTION_MAX_CLIQUE}},
     {"-b", false, VALUE_NONE, {.kind = ACTION_BUILD}},
     {"-p", false, VALUE_PATH, {.kind = ACTION_LOAD_PARAMS}},
     {"-merge", false, VALUE_NONE, {.kind = ACTION_MERGE}},
@@ -131,6 +140,8 @@ static const char *describe_value(ValueKind kind) {
         return "a string";
     case VALUE_RATIO:
         return "a decimal";
+    case VALUE_SECONDS:
+        return "a number of seconds";
     default:
         return "an integer";
     }
@@ -157,6 +168,8 @@ static bool convert_value(ValueKind kind, const char *text, Action *action) {
         return true;
     case VALUE_RATIO:
         return parse_double(slice, &action->value.ratio);
+    case VALUE_SECONDS:
+        return parse_double(slice, &action->value.seconds);
     case VALUE_TEXT:
         action->value.text = text;
         return utf8_is_valid(slice);
@@ -176,6 +189,11 @@ static bool check_value(const char *name, const Action *action, Str *error) {
     if (action->kind == ACTION_MERGE_RATIO &&
         !(action->value.ratio > 0.0 && action->value.ratio <= 1.0)) {
         *error = str_format("option %s must be above 0 and at most 1", name);
+        return false;
+    }
+    if (action->kind == ACTION_TIME_LIMIT &&
+        !(action->value.seconds > 0.0 && action->value.seconds <= MAX_SECONDS)) {
+        *error = str_format("option %s must be above 0 and at most %d", name, MAX_SECONDS);
         return false;
     }
     return true;

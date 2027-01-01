@@ -36,11 +36,11 @@ endif
 ALL_CFLAGS = -std=c11 -D_GNU_SOURCE -pthread $(WARNINGS) $(HASH_FLAGS) $(CFLAGS)
 LDLIBS = -lm
 
-SOURCES = $(filter-out $(UNUSED_SOURCES),$(wildcard src/*.c src/report/*.c))
+SOURCES = $(filter-out $(UNUSED_SOURCES),$(wildcard src/*.c src/maximum/*.c src/report/*.c))
 OBJECTS = $(SOURCES:src/%.c=$(BUILD)/%.o)
 LIBRARY_OBJECTS = $(filter-out $(BUILD)/main.o,$(OBJECTS))
 CLIQUETOOL = $(BUILD)/cliquetool
-UNIT_TESTS = $(BUILD)/unit_tests
+UNIT_TESTS = $(BUILD)/unit_tests $(BUILD)/maximum_tests
 
 .PHONY: all build test unit-test cli-test sanitize sanitize-memory sanitize-threads coverage compare dimacs reports clean
 
@@ -51,21 +51,22 @@ build: $(CLIQUETOOL)
 $(CLIQUETOOL): $(OBJECTS)
 	$(CC) $(ALL_CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
-$(UNIT_TESTS): $(BUILD)/unit_tests.o $(LIBRARY_OBJECTS)
+$(UNIT_TESTS): %: %.o $(LIBRARY_OBJECTS)
 	$(CC) $(ALL_CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 $(BUILD)/%.o: src/%.c Makefile
 	@mkdir -p $(@D)
 	$(CC) $(ALL_CFLAGS) -MMD -MP -c -o $@ $<
 
-$(BUILD)/unit_tests.o: tests/unit_tests.c Makefile
+$(UNIT_TESTS:=.o): $(BUILD)/%.o: tests/%.c Makefile
 	@mkdir -p $(@D)
 	$(CC) $(ALL_CFLAGS) -Isrc -MMD -MP -c -o $@ $<
 
 test: unit-test cli-test
 
 unit-test: $(UNIT_TESTS)
-	$(UNIT_TESTS)
+	$(BUILD)/unit_tests
+	$(BUILD)/maximum_tests
 
 cli-test: $(CLIQUETOOL)
 	CLIQUETOOL=$(CLIQUETOOL) $(PYTHON) tests/test_cli.py
@@ -82,7 +83,7 @@ sanitize-threads:
 coverage:
 	rm -rf build/coverage$(SUFFIX)
 	$(MAKE) test BUILD=build/coverage$(SUFFIX) CFLAGS="-O1 --coverage"
-	cd build/coverage$(SUFFIX) && gcov -r -s ../../src *.gcda report/*.gcda | grep -A1 "^File" | grep -v "^--"
+	cd build/coverage$(SUFFIX) && gcov -r -s ../../src *.gcda maximum/*.gcda report/*.gcda | grep -A1 "^File" | grep -v "^--"
 
 compare: $(CLIQUETOOL)
 	$(PYTHON) tests/compare.py $(CLIQUETOOL) $(RUST_CLIQUETOOL)
@@ -126,4 +127,4 @@ clean:
 	rm -rf build
 	rm -f 2018_NCAAB-cliques.csv 2002_NCAAF-cliques.csv 2002_NCAAF-build-groups.csv
 
--include $(OBJECTS:.o=.d) $(BUILD)/unit_tests.d
+-include $(OBJECTS:.o=.d) $(UNIT_TESTS:=.d)

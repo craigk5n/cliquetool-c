@@ -92,6 +92,7 @@ def compare_sample_data(comparison, _rng):
                              "-reportbyconcern", "-verify", "OUT/a.html")
         comparison.check("-i", data, "-minsize", min_size, "-exact", "-find",
                          "-writecsv", "OUT/a.csv")
+        comparison.check("-v", "-i", data, "-maxclique", "-writecsv", "OUT/a.csv")
     comparison.check(*pipeline("testdata/2002_NCAAF.csv", 5, 3, 0, 0.7))
     comparison.check("-v", "-v", "-i", "testdata/2002_NCAAF.csv", "-minsize", 8, "-find")
     for find in [["-find"], ["-exact", "-find"]]:
@@ -112,6 +113,8 @@ def compare_random_graphs(comparison, rng):
                                    rng.choice([0.5, 0.6, 0.75, 1.0])))
         comparison.check("-i", comparison.input, "-minsize", min_size, "-exact", "-t", threads,
                          "-find", "-writecsv", "OUT/a.csv", "-verify", "-")
+        comparison.check("-i", comparison.input, "-t", threads, "-maxclique",
+                         "-writecsv", "OUT/a.csv")
 
 
 def compare_dense_graphs(comparison, rng):
@@ -123,6 +126,7 @@ def compare_dense_graphs(comparison, rng):
         for threads in [1, 3]:
             comparison.check("-i", comparison.input, "-minsize", 5, "-t", threads,
                              "-find", "-writecsv", "OUT/a.csv")
+            comparison.check("-i", comparison.input, "-t", threads, "-maxclique")
     comparison.check("-i", "testdata/us_subcommittees.csv", "-minsize", 2, "-passes", 2, "-find",
                      "-writecsv", "OUT/a.csv")
 
@@ -156,13 +160,13 @@ def compare_options(comparison, rng):
     data = "testdata/2018_world_cup_qualifiers.csv"
     values = ["0", "1", "5", "-1", "+4", "x", "", "0.5", "1e-1", "nan", "inf", "99999999999999999999",
               "9223372036854775807", "4294967296", "-", "é", b"\xff"]
-    for option in ["-minsize", "-passes", "-mergeparams", "-prefix", "-t"]:
+    for option in ["-minsize", "-passes", "-mergeparams", "-prefix", "-t", "-timelimit"]:
         for value in values:
             # That many passes could take a while without finding anything new.
             comparison.check("-i", data, option, value, "-find", "-merge", "-rename",
                              "-writecsv", "OUT/a.csv")
     options = ["-i", data, "-f", "-find", "-b", "-build", "-buildx", "-merge", "-merg", "-prune",
-               "-sort", "-rename", "-p", PARAMS, "-parameters", "-exact", "-version", "-h",
+               "-sort", "-rename", "-p", PARAMS, "-parameters", "-exact", "-maxclique", "-version", "-h",
                "-minsize", "4", "-verify", "-", "-writecsv", "OUT/a.csv", "-loadgroupcsv",
                "OUT/a.csv", "-html", "-markdown", "-v", "-dimacs", "testdata", "/nonexistent"]
     comparison.check()

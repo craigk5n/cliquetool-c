@@ -9,6 +9,7 @@
 #include "find.h"
 #include "input.h"
 #include "log.h"
+#include "maximum.h"
 #include "options.h"
 #include "refine.h"
 #include "report/report.h"
@@ -22,6 +23,8 @@ typedef struct {
     bool exact;
     /* All processors are used if this is 0. */
     size_t threads;
+    /* How many seconds -maxclique can take, or NO_TIME_LIMIT. */
+    double time_limit;
     const char *prefix;
     double merge_ratio;
     Format format;
@@ -109,25 +112,36 @@ static bool load_groups(Session *session, const char *path, Str *error) {
 }
 
 /* A search to run on its own thread. */
-typedef struct {
+typedef struct SearchRun {
     const Session *session;
+    void (*search)(Pool *pool, struct SearchRun *run);
     size_t threads;
+    /* One of these has the result. */
     GroupList found;
+    LargestClique largest;
     /* From errno, or 0 if it worked. */
     int problem;
 } SearchRun;
 
+static void search_for_cliques(Pool *pool, SearchRun *run) {
+    const Session *session = run->session;
+    run->found = session->exact
+                     ? find_all_cliques(pool, &session->graph, session->min_size)
+                     : find_cliques(pool, &session->graph, session->min_size, session->passes);
+}
+
+static void search_for_largest(Pool *pool, SearchRun *run) {
+    run->largest = find_largest_clique(pool, &run->session->graph, run->session->time_limit);
+}
+
 static void *run_search(void *argument) {
     SearchRun *run = argument;
-    const Session *session = run->session;
     Pool *pool = pool_start(run->threads);
     if (pool == NULL) {
         run->problem = errno;
         return NULL;
     }
-    run->found = session->exact
-                     ? find_all_cliques(pool, &session->graph, session->min_size)
-                     : find_cliques(pool, &session->graph, session->min_size, session->passes);
+    run->search(pool, run);
     pool_stop(pool);
     return NULL;
 }
@@ -135,28 +149,76 @@ static void *run_search(void *argument) {
 /* Runs the whole search on a new thread while this one waits, as Rust's rayon
  * does. Otherwise one thread would have an unfair advantage here, as malloc is
  * faster in a program that has never started a second thread. */
-static bool find(Session *session, Str *error) {
-    if (!need_graph(session, "-find", error)) {
-        return false;
-    }
-    SearchRun run = {
-        .session = session,
-        .threads = session->threads != 0 ? session->threads : processor_count(),
-    };
+static bool start_search(SearchRun *run, Str *error) {
+    size_t threads = run->session->threads;
+    run->threads = threads != 0 ? threads : processor_count();
     pthread_t thread;
-    int problem = pthread_create(&thread, NULL, run_search, &run);
+    int problem = pthread_create(&thread, NULL, run_search, run);
     if (problem == 0) {
         pthread_join(thread, NULL);
-        problem = run.problem;
+        problem = run->problem;
     }
     if (problem != 0) {
-        *error = str_format("starting %zu threads: %s", run.threads, strerror(problem));
+        *error = str_format("starting %zu threads: %s", run->threads, strerror(problem));
+        return false;
+    }
+    return true;
+}
+
+static bool find(Session *session, Str *error) {
+    SearchRun run = {.session = session, .search = search_for_cliques};
+    if (!need_graph(session, "-find", error) || !start_search(&run, error)) {
         return false;
     }
     group_list_free(&session->groups);
     session->groups = run.found;
     session->unsaved = true;
     return true;
+}
+
+/* Returns false and sets errno on failure. */
+static bool write_text(FILE *file, Slice text) {
+    return fwrite(text.data, 1, text.len, file) == text.len && fflush(file) == 0;
+}
+
+static bool print(Slice text, Str *error) {
+    if (!write_text(stdout, text)) {
+        *error = str_format("writing to stdout: %s (os error %d)", strerror(errno), errno);
+        return false;
+    }
+    return true;
+}
+
+/* Find the largest clique and print the names of its members. */
+static bool find_largest(Session *session, Str *error) {
+    SearchRun run = {.session = session, .search = search_for_largest};
+    if (!need_graph(session, "-maxclique", error) || !start_search(&run, error)) {
+        return false;
+    }
+    const NodeList *members = &run.largest.members;
+    if (run.largest.is_proven) {
+        log_info("The largest clique has %zu nodes.", members->len);
+    } else {
+        log_warn("Out of time. The largest clique found has %zu nodes, but there may be a "
+                 "larger one.",
+                 members->len);
+    }
+    Str names = {0};
+    for (size_t i = 0; i < members->len; i++) {
+        str_append(&names, graph_name(&session->graph, members->items[i]));
+        str_append(&names, slice_of("\n"));
+    }
+    if (session->groups.len != 0) {
+        log_warn("Warning: discarding previously found %zu groups", session->groups.len);
+    }
+    group_list_free(&session->groups);
+    Group group = {.members = *members};
+    str_append(&group.name, slice_of("cliquetoolMax"));
+    group_list_push(&session->groups, group);
+    session->unsaved = false;
+    bool ok = print(str_slice(&names), error);
+    str_free(&names);
+    return ok;
 }
 
 static bool build(Session *session, Str *error) {
@@ -217,11 +279,6 @@ static bool write_csv(Session *session, const char *path, Str *error) {
     return true;
 }
 
-/* Returns false and sets errno on failure. */
-static bool write_text(FILE *file, Slice text) {
-    return fwrite(text.data, 1, text.len, file) == text.len && fflush(file) == 0;
-}
-
 static bool write_text_file(const char *path, Slice text) {
     FILE *file = fopen(path, "wb");
     if (file == NULL) {
@@ -273,6 +330,9 @@ static bool apply(Session *session, const Action *action, Str *error) {
     case ACTION_THREADS:
         session->threads = action->value.number;
         return true;
+    case ACTION_TIME_LIMIT:
+        session->time_limit = action->value.seconds;
+        return true;
     case ACTION_PREFIX:
         session->prefix = action->value.text;
         return true;
@@ -294,6 +354,8 @@ static bool apply(Session *session, const Action *action, Str *error) {
         return load_groups(session, action->value.text, error);
     case ACTION_FIND:
         return find(session, error);
+    case ACTION_MAX_CLIQUE:
+        return find_largest(session, error);
     case ACTION_BUILD:
         return build(session, error);
     case ACTION_MERGE:
@@ -312,22 +374,14 @@ static bool apply(Session *session, const Action *action, Str *error) {
     return true;
 }
 
-static bool print(const char *text, Str *error) {
-    if (!write_text(stdout, slice_of(text))) {
-        *error = str_format("writing to stdout: %s (os error %d)", strerror(errno), errno);
-        return false;
-    }
-    return true;
-}
-
 static bool run_actions(Session *session, const ActionList *actions, Str *error) {
     for (size_t i = 0; i < actions->len; i++) {
         const Action *action = &actions->items[i];
         if (action->kind == ACTION_VERSION) {
-            return print("cliquetool version " VERSION "\n", error);
+            return print(slice_of("cliquetool version " VERSION "\n"), error);
         }
         if (action->kind == ACTION_HELP) {
-            return print(USAGE, error);
+            return print(slice_of(USAGE), error);
         }
         if (!apply(session, action, error)) {
             return false;

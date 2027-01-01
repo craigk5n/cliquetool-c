@@ -131,8 +131,8 @@ cliques.
 For something slower still, Rust takes 26 s for hamming10-4 and 41 s for C1000.9
 with 4 threads.
 
-The search is not designed to find the largest clique, but it can be compared with
-the largest known:
+`-find` is not designed to find the largest clique, but it can be compared with the
+largest known:
 
 | Graph | Largest found | Largest known |
 | --- | ---: | ---: |
@@ -153,6 +153,25 @@ converted to CSV. To time one of them:
 DATA=build/dimacs/keller5.clq THREADS=1,4 python3 tests/benchmark.py 3 \
   c=build/optimized/cliquetool rust=PATH go=PATH
 ```
+
+### The largest clique
+
+`-maxclique` finds just one of the largest cliques, and proves that there is none
+larger. See the README of the Rust version for how, and for harder graphs. All
+three versions do the same search and find the same clique. These times are with 4
+threads:
+
+| Graph | Largest clique | C with `OPTIMIZED=1` | Rust | Go |
+| --- | ---: | ---: | ---: | ---: |
+| soc-Epinions1 | 23 | 0.45 s | 0.39 s | 1.3 s |
+| DSJC500.5 | 13 | 0.42 s | 0.48 s | 0.60 s |
+| MANN_a27 | 126 | 0.58 s | 0.62 s | 0.86 s |
+| p_hat1500-1 | 12 | 0.61 s | 0.68 s | 1.3 s |
+| brock400_4 | 33 | 21 s | 29 s | 32 s |
+
+These are medians of three runs, or one for brock400_4, and include loading the
+data. Another program was running at a low priority, so small differences mean
+little.
 
 ### What is the same as in Rust
 
@@ -188,7 +207,7 @@ It also finds slightly different cliques.
 ## Tests
 
 - `make test` runs the unit tests and command line tests.
-- `make compare` runs this and the Rust version over 3,000 times, on the sample
+- `make compare` runs this and the Rust version over 3,500 times, on the sample
   data, random graphs and malformed input, and checks that everything they
   write is the same. Set `RUST_CLIQUETOOL` to the path of the Rust version.
 - `make -j2 sanitize` repeats the tests with checks for memory errors and races.

@@ -16,6 +16,7 @@ typedef enum {
     ACTION_PASSES,
     ACTION_EXACT,
     ACTION_THREADS,
+    ACTION_TIME_LIMIT,
     ACTION_PREFIX,
     ACTION_MERGE_RATIO,
     ACTION_LOAD_CSV,
@@ -23,6 +24,7 @@ typedef enum {
     ACTION_LOAD_GROUPS,
     ACTION_LOAD_PARAMS,
     ACTION_FIND,
+    ACTION_MAX_CLIQUE,
     ACTION_BUILD,
     ACTION_MERGE,
     ACTION_PRUNE,
@@ -41,6 +43,7 @@ typedef struct {
         size_t number; /* ACTION_MIN_SIZE and ACTION_THREADS */
         uint32_t passes;
         double ratio;
+        double seconds;
         const char *text; /* ACTION_PREFIX, and the path for those with one */
         Format format;
         Order order;

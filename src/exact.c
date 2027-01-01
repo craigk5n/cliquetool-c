@@ -27,9 +27,7 @@ static Buckets fill_buckets(const Graph *graph, size_t *remaining) {
     return buckets;
 }
 
-/* Order nodes by repeatedly taking the one with the fewest links to those not
- * yet taken. This leaves few later nodes to try for each, even for hubs. */
-static NodeList fewest_links_first(const Graph *graph) {
+NodeList fewest_links_first(const Graph *graph) {
     size_t *remaining = xcalloc(graph->len, sizeof *remaining);
     bool *taken = xcalloc(graph->len, sizeof *taken);
     Buckets buckets = fill_buckets(graph, remaining);

@@ -35,4 +35,8 @@ void search_for_missed(Pool *pool, const Graph *graph, GroupList *found, uint32_
  * The result does not depend on the number of threads. */
 GroupList find_all_cliques(Pool *pool, const Graph *graph, size_t min_size);
 
+/* Order nodes by repeatedly taking the one with the fewest links to those not
+ * yet taken. This leaves few later nodes to try for each, even for hubs. */
+NodeList fewest_links_first(const Graph *graph);
+
 #endif
